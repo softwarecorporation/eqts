@@ -3342,6 +3342,43 @@ mod tests {
     }
 
     #[test]
+    fn scriptc_disposes_handles_when_polling_fails() {
+        let mut adapter = scriptc::render_adapter(&[reactive_function(ExportKind::Stream {
+            item: Type::Owned(OwnedType::String),
+        })]);
+        // Stand in for the two native symbols that scriptc binds at link time.
+        adapter.push_str(
+            r#"
+import assert from "node:assert/strict";
+const released = [];
+let status = 11;
+function eqtsScBridgePoll(hi, lo, emit) {
+  emit(new TextEncoder().encode('"message"'));
+  return status;
+}
+function eqtsScBridgeDispose(hi, lo) { released.push([hi, lo]); return 0; }
+for (const [failure, code] of [[1, "RUST_PANIC"], [4, "RUST_ERROR"], [14, "UNKNOWN_HANDLE"], [99, "REACTIVE_POLL"]]) {
+  const stream = new EqtsHandle(7, failure);
+  status = 11;
+  assert.deepEqual(await stream.next(), { value: "message", done: false });
+  assert.equal(stream.disposed, false);
+  status = failure;
+  await assert.rejects(stream.next(), { code });
+  assert.equal(stream.disposed, true);
+  await assert.rejects(stream.next(), { code: "USE_AFTER_DISPOSE" });
+  stream.dispose();
+  assert.deepEqual(released.splice(0), [[7, failure]]);
+}
+"#,
+        );
+        let status = Command::new("bun")
+            .args(["--eval", &adapter])
+            .status()
+            .expect("Bun must be installed for generated adapter tests");
+        assert!(status.success());
+    }
+
+    #[test]
     fn scriptc_declarations_omit_symbol_dispose() {
         let functions = vec![reactive_function(ExportKind::Stream {
             item: Type::Scalar(Scalar::U32),
